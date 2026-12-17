@@ -19,6 +19,11 @@
   --font-display: var(--font-oswald), "Arial Narrow", sans-serif;
 }
 
+/* Keep fields that get scrolled to or focused clear of the sticky header. */
+html {
+  scroll-padding-top: 10rem;
+}
+
 body {
   background-color: #f5f6f8;
   color: #0f172a;
@@ -182,4 +187,10 @@ body {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
+}
+
+/* After a Save attempt, outline the fields that still need filling in. */
+.show-invalid .input:invalid {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgb(239 68 68 / 0.15);
 }
