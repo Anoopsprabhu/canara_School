@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PhotoUpload, ProofUpload } from "./PhotoUpload";
@@ -66,6 +66,43 @@ function emptyMember(): MemberFormValues {
 }
 
 type Duplicate = { id: number; membershipNo: number; name: string };
+type Draft = { v: MemberFormValues; outsideIndia: boolean; otherSchool: boolean };
+
+// A new entry is kept in this browser while it's being typed, so going to
+// another page, a refresh or a dropped connection doesn't lose it.
+const DRAFT_KEY = "chsoba:new-member-draft";
+
+function readDraft(): Draft | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+    return d && d.v ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(d: Draft | null) {
+  try {
+    if (d) localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+    else localStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // storage unavailable (private mode): the form still works, just without a draft
+  }
+}
+
+// "5. Full postal address * (house / street / area)" → "Full postal address"
+function fieldName(el: Element) {
+  const label = el.getAttribute("aria-label") || el.closest("label")?.querySelector(".label")?.textContent || "this field";
+  return label.replace(/^\d+\.\s*/, "").replace(/\s*[*·(].*$/, "").trim();
+}
+
+function missingMessage(el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
+  const name = fieldName(el);
+  if (!el.validity.valueMissing) return `Check ${name}${el.title ? ` — ${el.title}` : ""}`;
+  if (el.tagName === "SELECT") return `Choose ${name}`;
+  if (/Transaction|Cheque/.test(name)) return `Fill in ${name}, or choose Cash if the fee was paid in cash`;
+  return `Fill in ${name}`;
+}
 type Lookup = { status: "idle" | "loading" | "found" | "notfound"; places: string[] };
 
 export default function MemberForm({
@@ -96,8 +133,52 @@ export default function MemberForm({
   // "Others" is chosen when a saved school isn't one of the listed ones.
   const [otherSchool, setOtherSchool] = useState(() => !!initial?.school && !(SCHOOLS as readonly string[]).includes(initial.school));
   const lookupFor = useRef("");
+  // The field the browser found empty or wrong when Save was pressed.
+  const [missing, setMissing] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const [photoVersion, setPhotoVersion] = useState(0);
+  const draftReady = useRef(!!memberId);
 
-  const set = <K extends keyof MemberFormValues>(k: K, val: MemberFormValues[K]) => setV((p) => ({ ...p, [k]: val }));
+  // New entries only: bring back what was typed before, then keep saving it.
+  useEffect(() => {
+    if (memberId) return;
+    const d = readDraft();
+    if (d) {
+      // Reading browser storage is the external system this effect syncs with.
+      /* eslint-disable react-hooks/set-state-in-effect */
+      setV({ ...emptyMember(), ...d.v });
+      setOutsideIndia(d.outsideIndia);
+      setOtherSchool(d.otherSchool);
+      setRestored(true);
+      setPhotoVersion((n) => n + 1);
+      /* eslint-enable react-hooks/set-state-in-effect */
+    }
+    draftReady.current = true;
+  }, [memberId]);
+
+  useEffect(() => {
+    if (memberId || !draftReady.current) return;
+    const typed = v.name || v.fatherName || v.mobile1 || v.address || v.photoKey;
+    writeDraft(typed ? { v, outsideIndia, otherSchool } : null);
+  }, [memberId, v, outsideIndia, otherSchool]);
+
+  function startOver() {
+    writeDraft(null);
+    setV(emptyMember());
+    setOutsideIndia(false);
+    setOtherSchool(false);
+    setRestored(false);
+    setMissing("");
+    setChecked(false);
+    setPhotoVersion((n) => n + 1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  const set = <K extends keyof MemberFormValues>(k: K, val: MemberFormValues[K]) => {
+    setMissing("");
+    setV((p) => ({ ...p, [k]: val }));
+  };
   const age = ageFrom(v.dob, v.applicationDate);
   const amount = canSetNumber && v.amount ? Number(v.amount) : initial ? Number(initial.amount) : fee;
   const isCash = v.paymentMode === "Cash";
@@ -146,18 +227,44 @@ export default function MemberForm({
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+    if (!memberId) writeDraft(null);
     router.push(`/members/${data.id}${memberId ? "" : "?created=1"}`);
     router.refresh();
   }
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
+        // Our own check instead of the browser's bubble, which can point at a
+        // field hidden under the sticky header (tapping there left the page).
+        const bad = e.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(":invalid");
+        if (bad) {
+          setChecked(true);
+          setMissing(missingMessage(bad));
+          bad.scrollIntoView({ block: "center", behavior: "smooth" });
+          bad.focus({ preventScroll: true });
+          return;
+        }
+        setMissing("");
         submit();
       }}
-      className="space-y-6"
+      className={`space-y-6 ${checked ? "show-invalid" : ""}`}
     >
+      {restored && (
+        <div className="alert-success flex flex-wrap items-center justify-between gap-3">
+          <p>The details typed earlier have been restored.</p>
+          <button type="button" onClick={startOver} className="btn-secondary btn-sm">
+            Start a new form
+          </button>
+        </div>
+      )}
+      {missing && (
+        <div role="alert" className="alert-error fixed inset-x-4 bottom-4 z-50 mx-auto max-w-xl shadow-lg">
+          {missing}
+        </div>
+      )}
       {error && (
         <div className={duplicate ? "alert-warn" : "alert-error"}>
           <p>{error}</p>
@@ -323,7 +430,7 @@ export default function MemberForm({
               <ProofUpload value={v.proofKey} onChange={(k) => set("proofKey", k)} />
             </div>
           </div>
-          <PhotoUpload value={v.photoKey} onChange={(k) => set("photoKey", k)} required />
+          <PhotoUpload key={photoVersion} value={v.photoKey} onChange={(k) => set("photoKey", k)} required />
         </div>
       </section>
 
@@ -439,7 +546,14 @@ export default function MemberForm({
         <button disabled={busy} className="btn-primary px-6">
           {busy ? "Saving…" : memberId ? "Save changes" : needsApproval ? "Submit for approval" : "Save & generate membership ID"}
         </button>
-        <button type="button" onClick={() => router.back()} className="btn-secondary">
+        <button
+          type="button"
+          onClick={() => {
+            if (!memberId) writeDraft(null);
+            router.back();
+          }}
+          className="btn-secondary"
+        >
           Cancel
         </button>
       </div>
